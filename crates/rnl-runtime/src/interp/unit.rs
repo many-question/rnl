@@ -797,6 +797,76 @@ impl Interp<'_> {
         }
     }
 
+    /// The USE-PACKAGE statements of a subcircuit whose other records a reading of one file does not
+    /// read ([`Interp::reads`]): the packages they bring into effect on it (16.2), and nothing else
+    /// of its records. The first level a package is in effect on is the chain its statements read
+    /// without a level take ([`Interp::set_home`]), as in the whole document. Only a record whose
+    /// text names USE-PACKAGE is looked at, and only up to its last USE-PACKAGE ([`package_prefix`]),
+    /// which is parsed as the whole record would be; in a file with keyword aliases, every record,
+    /// whole. One with a body counts as well: the package it brings in may replace one of the same
+    /// name on the subcircuit, as an empty body drops one (16.2), and so move that one's home.
+    pub(crate) fn read_level_packages(&mut self, lv: LevelId) {
+        if self.doc.levels[lv].kind != LevelKind::Subckt
+            || !self.file_ok(lv)
+            || self.doc.is_veriloga(&self.doc.levels[lv].file)
+        {
+            return;
+        }
+        let u = self.level_unit[lv];
+        let aliased =
+            self.file_unit(u).is_some_and(|f| self.units[f].aliases.keys().any(|alias| alias.starts_with('@')));
+        for rec in self.unit_records(u) {
+            let text = &self.recs[rec].text;
+            if !aliased && !text.contains("USE-PACKAGE") {
+                continue;
+            }
+            // with keyword aliases, a USE-PACKAGE may be written otherwise after the last one so
+            // spelled: the whole record is parsed
+            let prefix = (!aliased).then(|| package_prefix(text)).flatten();
+            let ast = match prefix.map(|prefix| syntax::parse_record_language(&prefix, true, true)) {
+                Some(ast) if ast.error.is_none() => Rc::new(ast),
+                _ => parsed(text),
+            };
+            if ast.error.is_some() || (!self.read_generated && is_generated_record(&ast)) {
+                continue;
+            }
+            // as `read_unit` reads it: a record of another language still brings its packages into
+            // effect, and they still set a package's home
+            let header = Rc::new(self.read_header_fields(&ast, rec, u));
+            if header.languages == Languages::NONE || header.type_ == "header" || header.scope.is_some() {
+                continue;
+            }
+            self.rec_header.insert(rec, header);
+            let Some(mut body) = ast.body.clone() else { continue };
+            // a USE-PACKAGE with a body brings in a package of its own, which may replace one of the
+            // same name in effect on the subcircuit, and so the home of that one (16.2): its body
+            // is read with the `$` aliases of the file, as `read_unit` reads it
+            if let Some(fu) = self.file_unit(u) {
+                let table: HashMap<String, String> = self.units[fu]
+                    .aliases
+                    .iter()
+                    .filter(|(a, _)| a.starts_with('$'))
+                    .map(|(a, o)| (a.clone(), o.clone()))
+                    .collect();
+                if !table.is_empty() {
+                    let mut b = (*body).clone();
+                    rename_dollar_set(&mut b, &table);
+                    body = Rc::new(b);
+                }
+            }
+            for (k, m) in body.members.iter().enumerate() {
+                if m.error.is_some() {
+                    continue;
+                }
+                if let [segment] = m.segments.as_slice() {
+                    if segment.call.as_ref().is_some_and(|call| self.kw(&call.kw, u) == "USE-PACKAGE") {
+                        self.use_decl(u, Some(rec), k, segment, false);
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn read_unit(&mut self, u: UnitId) {
         if self.units[u].kind == UnitKind::Level && self.units[u].level.is_some_and(|lv| !self.file_ok(lv)) {
             // An unread file contributes no names, rules, aliases, DEVICE declarations or
@@ -2685,6 +2755,67 @@ thread_local! {
     static PARSED: std::cell::RefCell<ParsedRecords> = std::cell::RefCell::new(ParsedRecords::default());
 }
 
+/// The text of a record up to the end of its last `@USE-PACKAGE(…)`, with the set of its body when
+/// it has one and the `;` after it, closed with `}`: a record whose members after that statement
+/// are left out, with the same offsets and the same members before it. None when the text has no
+/// such statement, or one that does not end, or one whose member goes on after it, as with `=>`
+/// (members end at `;` or `}`). A parse of it with an error, such as from a statement that is not
+/// a member of the record's body, is not used: the whole record is parsed then.
+fn package_prefix(text: &str) -> Option<String> {
+    let start = text.rfind("@USE-PACKAGE(")?;
+    let bytes = text.as_bytes();
+    // the end of the bracket that opens at `open`, past quoted strings
+    let close = |open: usize, left: u8, right: u8| -> Option<usize> {
+        let (mut depth, mut quoted, mut k) = (0usize, false, open);
+        while k < bytes.len() {
+            let c = bytes[k];
+            if quoted {
+                if c == b'\\' {
+                    k += 1;
+                } else if c == b'"' {
+                    quoted = false;
+                }
+            } else if c == b'"' {
+                quoted = true;
+            } else if c == left {
+                depth += 1;
+            } else if c == right {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k + 1);
+                }
+            }
+            k += 1;
+        }
+        None
+    };
+    let mut end = close(start + "@USE-PACKAGE".len(), b'(', b')')?;
+    let rest = &text[end..];
+    let body = rest.len() - rest.trim_start().len();
+    if rest.trim_start().starts_with('{') {
+        end = close(end + body, b'{', b'}')?;
+    }
+    // the statement must end its member there: past blanks and comments, a `;`, which its member
+    // spans, or the `}` of the record's body; else what follows, such as `=> …`, is more of it
+    let mut next = end;
+    loop {
+        let rest = &text[next..];
+        let blank = rest.len() - rest.trim_start().len();
+        next += blank;
+        if text[next..].starts_with("/*") {
+            next += 2 + text[next + 2..].find("*/")? + 2;
+        } else if blank == 0 {
+            break;
+        }
+    }
+    match bytes.get(next) {
+        Some(b';') => end = next + 1,
+        Some(b'}') => {}
+        _ => return None,
+    }
+    Some(format!("{}\n}}", &text[..end]))
+}
+
 /// A record's text parsed with numbers and the forms of 0.4 (5.9), as
 /// [`syntax::parse_record_language`] parses it, kept on this thread by the whole text: a reading
 /// of a document, a second reading of it that counts the objects of the records (5.9), and later
@@ -2711,6 +2842,39 @@ pub(crate) fn parsed(text: &str) -> Rc<RecordAst> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_up_to_its_last_use_package_reads_as_its_first_members() {
+        let text = "@RNL(author=\"a\") {\n  @USE-PACKAGE(name=\"p\", path=\"a(b).rnl\");\n  #R1 @PLACE(0, 0)\n}";
+        let prefix = package_prefix(text).expect("a prefix");
+        assert_eq!(prefix, "@RNL(author=\"a\") {\n  @USE-PACKAGE(name=\"p\", path=\"a(b).rnl\");\n}");
+        let (whole, part) =
+            (syntax::parse_record_language(text, true, true), syntax::parse_record_language(&prefix, true, true));
+        assert!(part.error.is_none());
+        let first = |a: &RecordAst| format!("{:?}", a.body.as_ref().unwrap().members[0]);
+        assert_eq!(first(&whole), first(&part));
+        // with a body, which goes with it
+        let text = "@RNL { @USE-PACKAGE(name=\"p\") { $X = @DEFINE(roles=[]) {} }; #R1 @PLACE(0, 0) }";
+        assert_eq!(package_prefix(text).unwrap(), "@RNL { @USE-PACKAGE(name=\"p\") { $X = @DEFINE(roles=[]) {} };\n}");
+        // none, or one that does not end
+        assert_eq!(package_prefix("@RNL { #R1 @PLACE(0, 0) }"), None);
+        assert_eq!(package_prefix("@RNL { @USE-PACKAGE(name=\"p\" }"), None);
+        // a member that goes on after the statement is not cut there; a comment before its end is
+        assert_eq!(package_prefix("@RNL { @USE-PACKAGE(name=\"p\") => %u; #R1 @PLACE(0, 0) }"), None);
+        assert_eq!(package_prefix("@RNL { @USE-PACKAGE(name=\"p\") @PLACE(0, 0) }"), None);
+        assert_eq!(
+            package_prefix("@RNL { @USE-PACKAGE(name=\"p\") /* c */ ; #R1 @PLACE(0, 0) }").unwrap(),
+            "@RNL { @USE-PACKAGE(name=\"p\") /* c */ ;\n}"
+        );
+        assert_eq!(package_prefix("@RNL { @USE-PACKAGE(name=\"p\") }").unwrap(), "@RNL { @USE-PACKAGE(name=\"p\")\n}");
+        // the last one in a comment, ended there: the cut leaves the comment open, its prefix does
+        // not parse, and the whole record is parsed in its stead; ended otherwise, there is none
+        assert_eq!(package_prefix("@RNL { /* not @USE-PACKAGE(name=\"q\") */ #R1 @PLACE(0, 0) }"), None);
+        let text = "@RNL { @USE-PACKAGE(name=\"p\"); /* not @USE-PACKAGE(name=\"q\"); */ #R1 @PLACE(0, 0) }";
+        let prefix = package_prefix(text).expect("a prefix");
+        assert!(syntax::parse_record_language(&prefix, true, true).error.is_some(), "{prefix}");
+        assert!(syntax::parse_record_language(text, true, true).error.is_none());
+    }
 
     #[test]
     fn a_text_parsed_before_is_the_same_parse_and_another_text_is_parsed_again() {
