@@ -1,0 +1,45 @@
+name: Verify Ubuntu runner mirror failover
+on:
+  push:
+    branches: [verify/ci-ubuntu-apt-mirrors]
+permissions:
+  contents: read
+jobs:
+  install:
+    name: ${{ matrix.runner }} / ${{ matrix.workflow }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            workflow: core-release
+            step: Install musl
+          - runner: ubuntu-24.04
+            workflow: local-linux
+            step: Install Rust, and what a static build needs
+          - runner: ubuntu-24.04
+            workflow: desktop
+            step: Install the WebView build dependencies
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Run the changed dependency installation step
+        env:
+          PROBE_WORKFLOW: ${{ matrix.workflow }}
+          PROBE_STEP: ${{ matrix.step }}
+        run: |
+          cat /etc/apt/apt-mirrors.txt
+          python - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+          import yaml
+          workflow = Path(".github/workflows", os.environ["PROBE_WORKFLOW"] + ".yml")
+          data = yaml.safe_load(workflow.read_text())
+          step, = (s for job in data["jobs"].values() for s in job.get("steps", [])
+                   if s.get("name") == os.environ["PROBE_STEP"])
+          subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], check=True)
+          if os.environ["PROBE_WORKFLOW"] != "desktop":
+              subprocess.run(["musl-gcc", "--version"], check=True)
+          PY
