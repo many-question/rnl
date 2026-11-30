@@ -277,6 +277,54 @@ impl RunningIds {
     }
 }
 
+/// Compare each file's diagnostics with their original text. The crowded-group hint
+/// names objects from the drawing, so render that hint also with the drawing's normalized IDs.
+fn comparison_diagnostics(read: &Interpretation, file: &str) -> Vec<String> {
+    use rnl_runtime::{diag::codes::CROWDED_NODE, group_nodes};
+
+    let diagnostics: Vec<_> =
+        read.diagnostics().into_iter().filter(|d| d.loc.as_ref().is_some_and(|l| l.file == file)).collect();
+    let mut crowded: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    if diagnostics.iter().any(|d| d.code == CROWDED_NODE) {
+        for view in &read.model.levels {
+            let nodes = group_nodes::crowded(view);
+            if !nodes.iter().any(|(group, _)| group.is_some()) {
+                continue;
+            }
+            let mut normalized = view.clone();
+            RunningIds::default().level(&mut normalized);
+            for (group, count) in nodes.into_iter().filter(|(group, _)| group.is_some()) {
+                let loc = group_nodes::crowded_location(view, group, &read.doc, &read.sources);
+                if loc.file != file {
+                    continue;
+                }
+                let message = group_nodes::crowded_message(view, group, count);
+                let canonical = group_nodes::crowded_message(&normalized, group, count);
+                if canonical != message {
+                    crowded.entry(loc).or_default().insert(message, canonical);
+                }
+            }
+        }
+    }
+    let mut compared: Vec<_> = diagnostics
+        .into_iter()
+        .map(|d| {
+            let mut message = &d.message;
+            if d.code == CROWDED_NODE {
+                message = d
+                    .loc
+                    .as_ref()
+                    .and_then(|loc| crowded.get(loc))
+                    .and_then(|hints| hints.get(message))
+                    .unwrap_or(message);
+            }
+            format!("{:?} {} {} {:?}", d.severity, d.code, message, d.loc)
+        })
+        .collect();
+    compared.sort();
+    compared
+}
+
 /// Within `checking_whole`, that the level's part of `per_file`, a reading of the level's file
 /// alone, is that of `whole`, the whole document read with the same text: its problem, view,
 /// numbering, the ids and places of the objects of the problem, the statements failed and the
@@ -285,13 +333,7 @@ fn same_level_part(ctx: &Context<'_>, per_file: &Interpretation, whole: &Interpr
     let level = ctx.problem.level;
     let file = &ctx.original.doc.levels[level].file;
     let part = |i: &Interpretation| {
-        let mut diagnostics: Vec<String> = i
-            .diagnostics()
-            .iter()
-            .filter(|d| d.loc.as_ref().is_some_and(|l| l.file == *file))
-            .map(|d| format!("{:?} {} {} {:?}", d.severity, d.code, d.message, d.loc))
-            .collect();
-        diagnostics.sort();
+        let diagnostics = comparison_diagnostics(i, file);
         let mut ids = RunningIds::default();
         let mut problem = i.problems.iter().find(|p| p.level == level).cloned();
         if let Some(p) = &mut problem {
@@ -693,6 +735,7 @@ pub struct Deadline<'a> {
 }
 
 impl<'a> Deadline<'a> {
+    /// The deadline at the absolute reading `at` of the clock that measured the solve.
     pub fn at(clock: &'a dyn rnl_solver::Clock, at: f64) -> Self {
         Self { clock, at }
     }

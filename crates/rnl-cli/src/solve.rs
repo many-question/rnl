@@ -744,17 +744,11 @@ fn pass(
         }
         // the document as written so far: the lines of this level have moved if one before it in
         // its file was written back
-        // the readings that check the record, of the level's file alone where nothing needs the
-        // whole document read with it: the same level, without the levels of the other files
-        let scope =
-            (!options.whole_readings).then(|| rnl_runtime::solution::level_file_scope(&before.doc, level)).flatten();
-        let junction_runtime = Options { only_file: runtime.only_file.clone().or(scope), ..runtime.clone() };
-        let reading_scope_matches = current.is_none() || runtime.only_file == junction_runtime.only_file;
         let r = match current.take() {
             Some(r) => r,
             None => {
                 let reading = clock.elapsed();
-                let r = Rc::new(read(&memory, &junction_runtime)?);
+                let r = Rc::new(read(&memory, &runtime)?);
                 read_seconds = clock.elapsed() - reading;
                 r
             }
@@ -770,13 +764,17 @@ fn pass(
             None => None,
         };
         let solver = shared.as_ref().unwrap_or(&options.solver);
+        // Junction trials can read just the level's file. The solver still takes its problem
+        // from the reading above, in the caller's scope.
+        let scope =
+            (!options.whole_readings).then(|| rnl_runtime::solution::level_file_scope(&r.doc, p.level)).flatten();
+        let junction_runtime = Options { only_file: runtime.only_file.clone().or(scope), ..runtime.clone() };
         // the level's limit of time, or of safety, less what junction placement and the write take
         let reserve = Reserve::of(solver, p, clock, || {
-            if reading_scope_matches {
+            if runtime.only_file == junction_runtime.only_file {
                 return Ok(read_seconds);
             }
-            // The initial read enumerated all targets. Measure the level's own scope
-            // only if a finite budget actually needs a reserve.
+            // Only a finite budget needs the timing of a separate reading in the trial scope.
             let start = clock.elapsed();
             read(&memory, &junction_runtime)?;
             Ok(clock.elapsed() - start)
