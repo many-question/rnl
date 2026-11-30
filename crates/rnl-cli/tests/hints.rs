@@ -251,6 +251,24 @@ fn nine_texts_over_one_another_are_one_pile() {
 }
 
 #[test]
+fn a_large_pile_counts_all_pairs_and_shows_only_eight_names() {
+    let hs = hints("R1 a b 1k\n", &format!("#R1 @PLACE(0, 0);\n{}", texts_at("t", 2004, (-20.0, 20.0))));
+    let over = over_text(&hs);
+    assert_eq!(over.len(), 1);
+    assert!(over[0].message.contains("2004 texts lie over one another, 2007006 pairs"));
+    assert!(over[0].message.ends_with("and 1996 more"));
+}
+
+#[test]
+fn a_chain_counts_only_its_eight_overlaps() {
+    let chain: String = (0..9).map(|i| format!("({}, 20) @TEXT(\"WWWW\");\n", i * 3)).collect();
+    let hs = hints("R1 a b 1k\n", &format!("#R1 @PLACE(0, 0);\n{chain}"));
+    let over = over_text(&hs);
+    assert_eq!(over.len(), 1, "{over:?}");
+    assert!(over[0].message.contains("9 texts lie over one another, 8 pairs"), "{over:?}");
+}
+
+#[test]
 fn two_piles_apart_are_two_hints_and_a_text_on_a_pile_joins_it() {
     let record = format!(
         "#R1 @PLACE(0, 0);\n{}{}(-60.2, 20) @TEXT(\"joined\");\n",
