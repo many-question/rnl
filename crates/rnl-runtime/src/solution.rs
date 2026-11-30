@@ -1136,19 +1136,22 @@ pub struct LevelFinisher<'a> {
     options: Options,
     p: &'a LevelProblem,
     counts: RefCell<AuthoredCounts>,
+    /// Scope of the reading that takes the count of a written record.
+    written_scope: Option<String>,
 }
 
 impl<'a> LevelFinisher<'a> {
     /// The finisher of the records of the level of `p`, read from `doc` with `options`, as
     /// [`finish_record`] takes them.
     pub fn new(doc: &'a HostDocument, options: &Options, p: &'a LevelProblem) -> LevelFinisher<'a> {
+        let written_scope = options.only_file.clone();
         let options = Options {
             generated: true,
             problems: false,
             only_file: level_file_scope(doc, p.level).or(options.only_file.clone()),
             ..options.clone()
         };
-        LevelFinisher { doc, options, p, counts: RefCell::default() }
+        LevelFinisher { doc, options, p, counts: RefCell::default(), written_scope }
     }
 
     /// The record with the check of the level's numbers that `read` gives, as it is when it has none.
@@ -1207,7 +1210,8 @@ impl<'a> LevelFinisher<'a> {
         counts: &mut AuthoredCounts,
     ) -> String {
         let whole = CHECK_WHOLE.with(Cell::get).then(|| doc.clone());
-        let read = interpret_numbering(doc, files, &self.options, counts, false);
+        let options = Options { only_file: self.written_scope.clone(), ..self.options.clone() };
+        let read = interpret_numbering(doc, files, &options, counts, false);
         let finished = self.checked(&read, record);
         if let Some(whole) = whole {
             self.same_as_whole(whole, files, record, &finished);
