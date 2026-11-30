@@ -608,7 +608,8 @@ fn in_a_file_of_the_draft_the_record_reaches_every_object() {
         let text = text.replace("@VERSION(\"0.2\")", header).replace("%tc = #M1", "#M1");
         let mem = MemoryProvider::new().with(&path_str(&f), &text);
         let both = Layered { layers: vec![&mem, &fs] };
-        let run = solve(&f, &both, &unlimited()).unwrap();
+        // Give this migrated 0.4 example the same deterministic work limit as the corpus.
+        let run = solve(&f, &both, &for_case(&f)).unwrap();
         for level in &run.levels {
             assert!(level.written.unsolved.is_empty(), "{name}: {:?}", level.written.unsolved);
         }
