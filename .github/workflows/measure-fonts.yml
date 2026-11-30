@@ -1,0 +1,51 @@
+name: Compare viewer release executables
+on:
+  push:
+    branches: [measure/1008-viewer-fonts]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        app: [local, desktop]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+      - if: runner.os == 'Linux' && matrix.app == 'desktop'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev
+      - name: Build identical frontend assets for both measurements
+        run: |
+          python -m pip install fonttools==4.58.0 brotli
+          python scripts/fonts.py web
+      - name: Compare the same release build before and after
+        shell: python
+        env:
+          RNL_SITE_DIR: ${{ github.workspace }}/apps/viewer-ui
+          VIEWER: ${{ matrix.app }}
+        run: |
+          import os,sys,subprocess as sp,platform
+          from pathlib import Path
+          app=os.environ['VIEWER']
+          manifest=f'apps/{app}/Cargo.toml'
+          head=sp.check_output(['git','rev-parse','HEAD^'],text=True).strip()
+          fonts=[p.read_bytes() for p in sorted(Path('crates/rnl-cli/fonts').glob('*.otf'))]
+          for label,ref in [('before',head+'^'),('after',head)]:
+              sp.run(['git','checkout','--detach',ref],check=True)
+              args=['cargo','build','--release','--locked','--manifest-path',manifest]
+              if app=='desktop': args+=['--features','tauri/custom-protocol']
+              sp.run(args,check=True)
+              name='rnl-viewer'+('-local' if app=='local' else '')+('.exe' if os.name=='nt' else '')
+              data=(Path('apps')/app/'target/release'/name).read_bytes()
+              hits=[data.find(font) for font in fonts]
+              line=f'MEASURE {platform.system()} {platform.machine()} {app} {label} {len(data)} {hits}'
+              print(line,flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: print(line+'  ',file=f)
+              if label=='after': assert hits==[-1,-1]
