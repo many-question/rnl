@@ -1565,13 +1565,7 @@ fn interpret_counted(
     // a package file read otherwise than when they were counted, or read now and not then, such as
     // one missing then: counted again
     let packages_hold = |given: &Given, out: &Interpretation| {
-        given.of.as_ref().is_none_or(|of| {
-            package_files_hold(
-                &of.packages,
-                &out.package_files,
-                of.options.only_file.is_none() && options.only_file.is_some(),
-            )
-        })
+        given.of.as_ref().is_none_or(|of| package_files_hold(&of.packages, &out.package_files))
     };
     if taken.as_ref().is_some_and(|t| how == Counts::Checked && !packages_hold(t, &out)) {
         taken = None;
@@ -1670,10 +1664,10 @@ fn counting_reading(doc: &HostDocument, provider: &dyn Provider, without: &ReadO
 
 /// Whether the package files `read` are those of `counted`, each by its path with the same text:
 /// one read now and not when counted, such as one missing then, may change the count.
-fn package_files_hold(counted: &[(String, String)], read: &[(String, String)], subset: bool) -> bool {
+fn package_files_hold(counted: &[(String, String)], read: &[(String, String)]) -> bool {
     let read: HashMap<&str, &str> = read.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
     let counted: HashMap<&str, &str> = counted.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
-    (subset || read.len() == counted.len()) && read.iter().all(|(path, text)| counted.get(path) == Some(text))
+    read == counted
 }
 
 /// What the count of the objects of the authored records of `doc` depends on in the host document

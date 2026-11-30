@@ -1129,7 +1129,8 @@ pub fn finish_record(
 /// file alone ([`Options::only_file`]): its levels, the circuits above them and what they read of
 /// the rest, each level built as the whole document builds it, so the check of the level's numbers
 /// is the one a reading of the whole document gives (5.9), without reading the levels of the other
-/// files. Within [`checking_whole`], each record is
+/// files. For a written record, [`Self::finish_read`] uses the scope requested at construction so
+/// its caller can reuse the count when reading that record back. Within [`checking_whole`], each record is
 /// finished on the whole document as well, and the two checks are asserted to be the same.
 pub struct LevelFinisher<'a> {
     doc: &'a HostDocument,
